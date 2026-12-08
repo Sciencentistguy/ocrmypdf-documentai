@@ -29,8 +29,10 @@ harmless.
 
 ## Google Cloud setup
 
-You need a Google Cloud project with billing enabled. Document OCR currently
-costs about US$1.50 per 1,000 pages; check the
+You need a Google Cloud project with billing enabled. At the time of writing,
+the Enterprise Document OCR processor's first 1,000 pages are free, then it
+costs US$1.50 per 1,000 pages (US$0.60 per 1,000 beyond 5 million). Each page
+OCRmyPDF sends counts as one page. Check the
 [pricing page](https://cloud.google.com/document-ai/pricing) for current rates.
 
 ```sh
