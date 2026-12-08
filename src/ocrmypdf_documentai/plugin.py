@@ -29,6 +29,7 @@ from PIL import Image
 from ocrmypdf_documentai import __version__
 from ocrmypdf_documentai.config import Config
 from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
+from ocrmypdf_documentai.encode import encode_page
 
 if TYPE_CHECKING:
     from ocrmypdf._options import OcrOptions
@@ -41,7 +42,14 @@ _DEFAULT_DPI = 300.0
 # Without a mask the response echoes the page image back, which for a 600 dpi
 # scan is tens of megabytes of download per page.
 _RESPONSE_FIELDS = FieldMask(
-    paths=["text", "pages.page_number", "pages.paragraphs", "pages.lines", "pages.tokens"]
+    paths=[
+        "text",
+        "pages.page_number",
+        "pages.dimension",
+        "pages.paragraphs",
+        "pages.lines",
+        "pages.tokens",
+    ]
 )
 
 _TRANSIENT_ERRORS = if_exception_type(
@@ -112,11 +120,11 @@ class DocumentAiOcrEngine(TesseractOcrEngine):
 
         with Image.open(input_file) as image:
             width, height = image.size
-            mime_type = Image.MIME[image.format]
             dpi = image.info.get("dpi", (_DEFAULT_DPI,))[0] or _DEFAULT_DPI
 
         log.debug("Sending page %d (%dx%d px) to Document AI", page_number + 1, width, height)
-        document = process_image(Path(input_file).read_bytes(), mime_type, config)
+        content, mime_type = encode_page(Path(input_file))
+        document = process_image(content, mime_type, config)
         return document_to_ocr_tree(
             document,
             PageGeometry(width=width, height=height, dpi=float(dpi)),

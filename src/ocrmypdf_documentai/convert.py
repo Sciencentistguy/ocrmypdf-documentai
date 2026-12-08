@@ -18,7 +18,7 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from google.cloud import documentai
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
@@ -37,6 +37,10 @@ class PageGeometry:
     width: int
     height: int
     dpi: float
+    # Pixel size of the image Document AI actually received, if it was resized
+    # to fit the request limit. Only absolute vertices are in these units.
+    sent_width: float | None = None
+    sent_height: float | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +68,12 @@ def document_to_ocr_tree(
 
     page = document.pages[0]
     text = document.text
+    if page.dimension.width and page.dimension.height:
+        geometry = replace(
+            geometry,
+            sent_width=page.dimension.width,
+            sent_height=page.dimension.height,
+        )
     paragraphs = _anchored((p.layout, False) for p in page.paragraphs)
     lines = _anchored((line.layout, False) for line in page.lines)
     tokens = _anchored(
@@ -209,7 +219,9 @@ def _bbox(layout: Layout, geometry: PageGeometry) -> BoundingBox | None:
             for v in poly.normalized_vertices
         ]
     elif poly.vertices:
-        points = [(float(v.x), float(v.y)) for v in poly.vertices]
+        sx = geometry.width / (geometry.sent_width or geometry.width)
+        sy = geometry.height / (geometry.sent_height or geometry.height)
+        points = [(v.x * sx, v.y * sy) for v in poly.vertices]
     else:
         return None
 

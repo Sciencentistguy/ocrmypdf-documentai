@@ -131,6 +131,25 @@ def test_glued_token_at_end_of_line_is_not_carried_over():
     assert [w.text for w in page.words] == ["Total", "Due"]
 
 
+def test_absolute_vertices_are_scaled_when_a_smaller_image_was_sent():
+    sent = (500, 1000)  # half the size of GEOMETRY
+    document = make_document([[("half", (10, 20, 110, 60))]], sent)
+    document.pages[0].dimension = documentai.Document.Page.Dimension(
+        width=sent[0], height=sent[1], unit="pixels"
+    )
+    for token in document.pages[0].tokens:
+        poly = token.layout.bounding_poly
+        poly.vertices = [
+            documentai.Vertex(x=round(v.x * sent[0]), y=round(v.y * sent[1]))
+            for v in poly.normalized_vertices
+        ]
+        del poly.normalized_vertices[:]
+    page, _ = document_to_ocr_tree(document, GEOMETRY, 0)
+    (word,) = page.words
+    box = (word.bbox.left, word.bbox.top, word.bbox.right, word.bbox.bottom)
+    assert box == pytest.approx((20, 40, 220, 120))
+
+
 def test_blank_page():
     page, text = document_to_ocr_tree(documentai.Document(), GEOMETRY, 0)
     assert page.children == []

@@ -43,6 +43,11 @@ variable. See `README.md` for user-facing setup.
   Requests set a field mask; otherwise the response includes the page image
   (48 MB for a 600 dpi A4 colour scan, against 410 KB with the mask).
   Transient errors are retried for up to three times `DOCUMENTAI_TIMEOUT`.
+- **Request size** (`encode.py`). Document AI rejects raw documents over 40 MiB;
+  a 600 dpi colour certificate with a security background rendered to a 60 MB
+  PNG. Oversized pages are re-encoded as JPEG and shrunk by `SHRINK` until they
+  fit. Normalised vertices are unaffected; absolute vertices are scaled by the
+  `pages.dimension` Document AI reports for the image it received.
 - **Deployment.** `Containerfile` extends the paperless image (`PAPERLESS_VERSION`, built by Compose from the Git URL; see `README.md`) and installs
   with the image's own `uv pip freeze` as constraints, so no paperless dependency
   changes version.

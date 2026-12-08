@@ -135,10 +135,9 @@ Every reprocessed page is a billed request.
 - Lines that Document AI reports as rotated on an otherwise upright page (such as
   sideways margin text) are placed using their axis-aligned box. The text is still
   searchable, but selection highlighting may not line up.
-- Pages go through Document AI's online (synchronous) API, which has a
-  per-request size limit; see the
-  [limits page](https://cloud.google.com/document-ai/limits). Very
-  high-resolution colour scans could exceed it.
+- Document AI rejects page images over 40 MiB. Larger pages (typically noisy
+  600 dpi colour scans) are sent as a quality-90 JPEG instead, scaled down
+  only if that is still too big. Word positions are unaffected.
 
 ## Development
 
