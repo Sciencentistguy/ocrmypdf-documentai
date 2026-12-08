@@ -20,6 +20,7 @@ from google.api_core import exceptions as gexc
 from google.api_core.client_options import ClientOptions
 from google.api_core.retry import Retry, if_exception_type
 from google.cloud import documentai
+from google.protobuf.field_mask_pb2 import FieldMask
 from ocrmypdf import hookimpl
 from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
 from ocrmypdf.exceptions import BadArgsError
@@ -36,6 +37,12 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _DEFAULT_DPI = 300.0
+
+# Without a mask the response echoes the page image back, which for a 600 dpi
+# scan is tens of megabytes of download per page.
+_RESPONSE_FIELDS = FieldMask(
+    paths=["text", "pages.page_number", "pages.paragraphs", "pages.lines", "pages.tokens"]
+)
 
 _TRANSIENT_ERRORS = if_exception_type(
     gexc.DeadlineExceeded,
@@ -69,6 +76,7 @@ def process_image(content: bytes, mime_type: str, config: Config) -> documentai.
         name=config.processor,
         raw_document=documentai.RawDocument(content=content, mime_type=mime_type),
         skip_human_review=True,
+        field_mask=_RESPONSE_FIELDS,
     )
     retry = Retry(predicate=_TRANSIENT_ERRORS, timeout=config.timeout * 3)
     return client.process_document(

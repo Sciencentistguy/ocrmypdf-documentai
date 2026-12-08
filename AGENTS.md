@@ -29,8 +29,19 @@ variable. See `README.md` for user-facing setup.
   normalised vertices scaled to the image size (absolute vertices as a fallback),
   clamped to the page, and degenerate boxes are dropped. The sidecar text is
   `Document.text`, which paperless stores as content.
+- **Text layer quality** (verified with poppler, pdf.js, and pypdf on real scans).
+  Tokens with no detected break (`ID` `:`) are merged into one word. Paragraphs
+  stay in Document AI's reading order (text offset); sorting by position
+  scrambled table rows whose cells differ in height by sub-pixel amounts, and
+  pdf.js then joined them without spaces. Neighbouring word boxes are trimmed to
+  leave a gap of `WORD_GAP` (0.15) of the line height, capped at `MAX_TRIM` of a
+  word's width, because poppler and pdf.js find word breaks from gaps, not from
+  the space characters OCRmyPDF writes. 0.15 was the smallest value that fixed
+  every case in testing.
 - **Transport.** The client uses REST, not gRPC, and is cached per PID, because
   OCRmyPDF forks worker processes and gRPC channels do not survive `fork()`.
+  Requests set a field mask; otherwise the response includes the page image
+  (48 MB for a 600 dpi A4 colour scan, against 410 KB with the mask).
   Transient errors are retried for up to three times `DOCUMENTAI_TIMEOUT`.
 - **Deployment.** `Containerfile` extends the pinned paperless image and installs
   with the image's own `uv pip freeze` as constraints, so no paperless dependency
@@ -39,7 +50,7 @@ variable. See `README.md` for user-facing setup.
 ## Testing
 
 Tests need Tesseract, Ghostscript, and Poppler; run them inside the paperless
-image (command in `README.md`). On NixOS, PyPI wheels such as pikepdf fail to
+image with `scripts/test.sh`. On NixOS, PyPI wheels such as pikepdf fail to
 load in a plain venv (missing `libstdc++`), which is another reason to use the
 container. `tests/fakes.py` builds Document AI responses shaped like the real
 API. `tests/test_pipeline.py` runs the full OCRmyPDF pipeline with paperless's
