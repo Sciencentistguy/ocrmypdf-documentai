@@ -74,23 +74,19 @@ orientation.
 
 ## Deploying with paperless-ngx (Docker Compose)
 
-Build an image with the plugin installed. The build is constrained to the
-versions already in the paperless image, so none of paperless's dependencies
-change:
-
-```sh
-docker build -f Containerfile --build-arg PAPERLESS_VERSION=3.5.1 \
-  -t paperless-ngx-documentai:3.5.1 .
-```
-
-With Podman, add `--format docker`; the default OCI format drops the paperless
-image's `HEALTHCHECK`.
-
-Then, in `docker-compose.yml`:
+Let Compose build the paperless image with the plugin added, straight from this
+repository. The build is constrained to the versions already in the paperless
+image, so none of paperless's dependencies change. In `docker-compose.yml`:
 
 ```yaml
   webserver:
-    image: paperless-ngx-documentai:3.5.1
+    image: paperless-ngx-documentai:latest
+    build:
+      context: https://github.com/Sciencentistguy/ocrmypdf-documentai.git#master
+      dockerfile: Containerfile
+      pull: true                # rebuild on the newest paperless image
+      args:
+        PAPERLESS_VERSION: latest   # or pin, e.g. 3.5.1
     volumes:
       # ...existing volumes...
       - ./documentai-key.json:/usr/src/paperless/documentai-key.json:ro
@@ -101,8 +97,21 @@ Then, in `docker-compose.yml`:
 ```
 
 The key file must be readable by the paperless user (`USERMAP_UID`, 1000 by
-default). Rebuild the image when you upgrade paperless; pinning the version
-rather than using `latest` stops an upgrade from silently dropping the plugin.
+default). The Docker host needs `git` to build from a Git URL.
+
+To update paperless and the plugin:
+
+```sh
+docker compose pull --ignore-buildable && docker compose build && docker compose up -d
+```
+
+`docker compose pull` on its own fails, because the built image is not in any
+registry. Avoid running `docker compose down` first: if the build fails (for
+example, a paperless release with an OCRmyPDF version the plugin does not yet
+support), the running container is left untouched.
+
+With Podman, building by hand needs `--format docker`; the default OCI format
+drops the paperless image's `HEALTHCHECK`.
 
 To check it is active, consume a scanned document, download its archived
 version, and check that the PDF's Creator metadata ends in

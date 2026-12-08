@@ -43,7 +43,7 @@ variable. See `README.md` for user-facing setup.
   Requests set a field mask; otherwise the response includes the page image
   (48 MB for a 600 dpi A4 colour scan, against 410 KB with the mask).
   Transient errors are retried for up to three times `DOCUMENTAI_TIMEOUT`.
-- **Deployment.** `Containerfile` extends the pinned paperless image and installs
+- **Deployment.** `Containerfile` extends the paperless image (`PAPERLESS_VERSION`, built by Compose from the Git URL; see `README.md`) and installs
   with the image's own `uv pip freeze` as constraints, so no paperless dependency
   changes version.
 
