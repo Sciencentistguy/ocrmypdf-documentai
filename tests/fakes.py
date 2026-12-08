@@ -5,7 +5,9 @@ from collections.abc import Sequence
 from google.cloud import documentai
 
 Box = tuple[float, float, float, float]
-Word = tuple[str, Box]
+# (text, box) or (text, box, glued): glued tokens run into the next one with no
+# break, as Document AI reports punctuation such as "ID" ":".
+Word = tuple[str, Box] | tuple[str, Box, bool]
 
 Page = documentai.Document.Page
 Layout = Page.Layout
@@ -59,11 +61,26 @@ def make_document(
 
     for words in lines:
         line_start = len(text)
-        for index, (word, box) in enumerate(words):
+        for index, (word, box, *glued) in enumerate(words):
+            last = index == len(words) - 1
             start = len(text)
-            text += word + ("\n" if index == len(words) - 1 else " ")
-            tokens.append(Page.Token(layout=_layout(start, len(text), box, size)))
-        line_box = _enclosing([box for _, box in words])
+            if glued and glued[0]:
+                text += word
+                detected_break = None
+            else:
+                text += word + ("\n" if last else " ")
+                detected_break = Page.Token.DetectedBreak(
+                    type_=Page.Token.DetectedBreak.Type.WIDE_SPACE
+                    if last
+                    else Page.Token.DetectedBreak.Type.SPACE
+                )
+            tokens.append(
+                Page.Token(
+                    layout=_layout(start, len(text), box, size),
+                    detected_break=detected_break,
+                )
+            )
+        line_box = _enclosing([word[1] for word in words])
         line_protos.append(Page.Line(layout=_layout(line_start, len(text), line_box, size)))
         line_spans.append((line_start, len(text), line_box))
 

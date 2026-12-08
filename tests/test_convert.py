@@ -85,6 +85,33 @@ def test_absolute_vertices_are_supported():
     )
 
 
+def test_glued_tokens_become_one_word():
+    lines = [
+        [
+            ("Session", (100, 100, 250, 140)),
+            ("ID", (260, 100, 300, 140), True),
+            (":", (300, 100, 310, 140)),
+            ("Walton", (400, 100, 520, 140), True),
+            ("-", (520, 100, 530, 140), True),
+            ("On", (530, 100, 570, 140)),
+        ]
+    ]
+    page, text = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    assert text == "Session ID: Walton-On\n"
+    assert [w.text for w in page.words] == ["Session", "ID:", "Walton-On"]
+    id_colon = page.words[1]
+    assert (id_colon.bbox.left, id_colon.bbox.right) == pytest.approx((260, 310))
+
+
+def test_glued_token_at_end_of_line_is_not_carried_over():
+    lines = [
+        [("Total", (100, 100, 200, 140), True)],
+        [("Due", (100, 200, 180, 240))],
+    ]
+    page, _ = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    assert [w.text for w in page.words] == ["Total", "Due"]
+
+
 def test_blank_page():
     page, text = document_to_ocr_tree(documentai.Document(), GEOMETRY, 0)
     assert page.children == []

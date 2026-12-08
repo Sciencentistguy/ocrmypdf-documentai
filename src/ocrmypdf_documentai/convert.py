@@ -3,6 +3,10 @@
 Document AI reports paragraphs, lines and tokens as flat lists per page, each
 anchored to a span of ``Document.text``. Nesting is recovered by placing each
 child inside the parent whose text span contains the child's start offset.
+
+Punctuation comes back as separate tokens (``ID`` ``:``, ``Walton`` ``-`` ``On``).
+A token without a detected break is glued to the next, so such runs are merged
+into one word; otherwise the PDF text layer would read ``Session ID :``.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from google.cloud import documentai
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
 Layout = documentai.Document.Page.Layout
+BreakType = documentai.Document.Page.Token.DetectedBreak.Type
 
 
 @dataclass(frozen=True)
@@ -29,6 +34,7 @@ class _Anchored:
     start: int
     end: int
     layout: Layout
+    joins_next: bool = False
 
 
 def document_to_ocr_tree(
@@ -48,20 +54,20 @@ def document_to_ocr_tree(
 
     page = document.pages[0]
     text = document.text
-    paragraphs = _anchored(p.layout for p in page.paragraphs)
-    lines = _anchored(line.layout for line in page.lines)
-    tokens = _anchored(t.layout for t in page.tokens)
+    paragraphs = _anchored((p.layout, False) for p in page.paragraphs)
+    lines = _anchored((line.layout, False) for line in page.lines)
+    tokens = _anchored(
+        (t.layout, t.detected_break.type_ == BreakType.TYPE_UNSPECIFIED)
+        for t in page.tokens
+    )
 
     words_by_line = _group_by_parent(tokens, lines)
     lines_by_paragraph = _group_by_parent(lines, paragraphs)
 
     line_elements: dict[int, OcrElement] = {}
     for line_index, line in enumerate(lines):
-        words = [
-            word
-            for token_index in words_by_line.get(line_index, [])
-            if (word := _word(tokens[token_index], text, geometry)) is not None
-        ]
+        line_tokens = [tokens[i] for i in words_by_line.get(line_index, [])]
+        words = _words(line_tokens, text, geometry)
         if words:
             line_elements[line_index] = OcrElement(
                 ocr_class=OcrClass.LINE,
@@ -103,13 +109,18 @@ def document_to_ocr_tree(
     return page_element, text
 
 
-def _anchored(layouts) -> list[_Anchored]:
+def _anchored(items) -> list[_Anchored]:
     spans = []
-    for layout in layouts:
+    for layout, joins_next in items:
         segments = layout.text_anchor.text_segments
         if segments:
             spans.append(
-                _Anchored(segments[0].start_index, segments[-1].end_index, layout)
+                _Anchored(
+                    segments[0].start_index,
+                    segments[-1].end_index,
+                    layout,
+                    joins_next,
+                )
             )
     return sorted(spans, key=lambda s: s.start)
 
@@ -127,16 +138,33 @@ def _group_by_parent(
     return grouped
 
 
-def _word(token: _Anchored, text: str, geometry: PageGeometry) -> OcrElement | None:
-    word_text = text[token.start : token.end].strip()
-    bbox = _bbox(token.layout, geometry)
-    if not word_text or bbox is None:
+def _words(
+    tokens: Sequence[_Anchored], text: str, geometry: PageGeometry
+) -> list[OcrElement]:
+    words: list[OcrElement] = []
+    run: list[_Anchored] = []
+    for index, token in enumerate(tokens):
+        run.append(token)
+        if not token.joins_next or index == len(tokens) - 1:
+            if (word := _word(run, text, geometry)) is not None:
+                words.append(word)
+            run = []
+    return words
+
+
+def _word(
+    run: Sequence[_Anchored], text: str, geometry: PageGeometry
+) -> OcrElement | None:
+    word_text = text[run[0].start : run[-1].end].strip()
+    boxes = [box for token in run if (box := _bbox(token.layout, geometry))]
+    if not word_text or not boxes:
         return None
+    confidences = [t.layout.confidence for t in run if t.layout.confidence]
     return OcrElement(
         ocr_class=OcrClass.WORD,
-        bbox=bbox,
+        bbox=_enclosing(boxes),
         text=word_text,
-        confidence=token.layout.confidence or None,
+        confidence=min(confidences, default=None),
     )
 
 
@@ -162,7 +190,10 @@ def _bbox(layout: Layout, geometry: PageGeometry) -> BoundingBox | None:
 
 
 def _union(elements: Sequence[OcrElement]) -> BoundingBox:
-    boxes = [e.bbox for e in elements if e.bbox is not None]
+    return _enclosing([e.bbox for e in elements if e.bbox is not None])
+
+
+def _enclosing(boxes: Sequence[BoundingBox]) -> BoundingBox:
     return BoundingBox(
         min(b.left for b in boxes),
         min(b.top for b in boxes),
