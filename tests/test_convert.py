@@ -40,17 +40,36 @@ def test_word_boxes_are_in_image_pixels():
     assert total.confidence is not None
 
 
-def test_lines_outside_any_paragraph_are_kept():
-    document = make_document(INVOICE, SIZE, paragraphs=[[0]])
+def test_lines_outside_any_paragraph_keep_their_reading_position():
+    document = make_document(INVOICE, SIZE, paragraphs=[[1]])
     page, _ = document_to_ocr_tree(document, GEOMETRY, 0)
     assert [w.text for w in page.words] == ["Invoice", "#42", "Total:", "£12.50", "Thanks!"]
 
 
-def test_paragraphs_are_ordered_top_to_bottom():
-    reversed_lines = list(reversed(INVOICE))
-    page, _ = document_to_ocr_tree(make_document(reversed_lines, SIZE), GEOMETRY, 0)
-    tops = [p.bbox.top for p in page.paragraphs]
-    assert tops == sorted(tops)
+def test_reading_order_is_kept_when_row_heights_differ_slightly():
+    cells = [
+        [("Amount:", (50, 1000.6, 200, 1040))],
+        [("£9.95", (700, 1000.2, 800, 1040))],
+        [("9.95", (300, 1000.4, 380, 1040))],
+    ]
+    page, _ = document_to_ocr_tree(make_document(cells, SIZE), GEOMETRY, 0)
+    assert [w.text for w in page.words] == ["Amount:", "£9.95", "9.95"]
+
+
+def test_touching_words_are_nudged_apart():
+    lines = [[("and", (100, 100, 160, 120)), ("Wales", (158, 100, 240, 120))]]
+    page, text = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    left, right = page.words
+    assert right.bbox.left - left.bbox.right == pytest.approx(0.15 * 20)
+    assert text == "and Wales\n"
+
+
+def test_nudging_never_trims_much_of_a_word():
+    lines = [[("a", (100, 100, 104, 140)), ("b", (104, 100, 108, 140))]]
+    page, _ = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    left, right = page.words
+    assert left.bbox.width == pytest.approx(3)
+    assert right.bbox.width == pytest.approx(3)
 
 
 def test_boxes_are_clamped_to_the_page():

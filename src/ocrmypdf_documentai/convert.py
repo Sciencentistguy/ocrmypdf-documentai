@@ -7,6 +7,11 @@ child inside the parent whose text span contains the child's start offset.
 Punctuation comes back as separate tokens (``ID`` ``:``, ``Walton`` ``-`` ``On``).
 A token without a detected break is glued to the next, so such runs are merged
 into one word; otherwise the PDF text layer would read ``Session ID :``.
+
+Document AI's word boxes often touch or overlap in small print. PDF viewers
+(poppler, pdf.js) find word breaks from the gaps between glyphs rather than the
+space characters OCRmyPDF writes, so touching boxes would join words when text
+is searched or copied. Neighbouring words are therefore nudged apart.
 """
 
 from __future__ import annotations
@@ -19,6 +24,11 @@ from google.cloud import documentai
 from ocrmypdf.models.ocr_element import BoundingBox, OcrClass, OcrElement
 
 Layout = documentai.Document.Page.Layout
+
+# Minimum gap between neighbouring words, as a fraction of the line's height.
+WORD_GAP = 0.15
+# Never trim more than this fraction of a word's width to make that gap.
+MAX_TRIM = 0.25
 BreakType = documentai.Document.Page.Token.DetectedBreak.Type
 
 
@@ -69,13 +79,19 @@ def document_to_ocr_tree(
         line_tokens = [tokens[i] for i in words_by_line.get(line_index, [])]
         words = _words(line_tokens, text, geometry)
         if words:
+            line_bbox = _bbox(line.layout, geometry) or _union(words)
+            _separate(words, min_gap=WORD_GAP * line_bbox.height)
             line_elements[line_index] = OcrElement(
                 ocr_class=OcrClass.LINE,
-                bbox=_bbox(line.layout, geometry) or _union(words),
+                bbox=line_bbox,
                 confidence=line.layout.confidence or None,
                 children=words,
             )
 
+    # Kept in Document AI's reading order (text offset), not sorted by position:
+    # cells on one row differ in height by fractions of a pixel, so a positional
+    # sort scrambles them, and pdf.js then joins them without spaces.
+    placed: list[tuple[int, OcrElement]] = []
     claimed_lines: set[int] = set()
     for paragraph_index, paragraph in enumerate(paragraphs):
         children = [
@@ -86,26 +102,28 @@ def document_to_ocr_tree(
         if not children:
             continue
         claimed_lines.update(lines_by_paragraph[paragraph_index])
-        page_element.children.append(
+        placed.append((
+            paragraph.start,
             OcrElement(
                 ocr_class=OcrClass.PARAGRAPH,
                 bbox=_bbox(paragraph.layout, geometry) or _union(children),
                 confidence=paragraph.layout.confidence or None,
                 children=children,
-            )
-        )
+            ),
+        ))
 
     for line_index, orphan in line_elements.items():
         if line_index not in claimed_lines:
-            page_element.children.append(
+            placed.append((
+                lines[line_index].start,
                 OcrElement(
                     ocr_class=OcrClass.PARAGRAPH,
                     bbox=orphan.bbox,
                     children=[orphan],
-                )
-            )
+                ),
+            ))
 
-    page_element.children.sort(key=lambda p: (p.bbox.top, p.bbox.left))
+    page_element.children = [element for _, element in sorted(placed, key=lambda p: p[0])]
     return page_element, text
 
 
@@ -166,6 +184,21 @@ def _word(
         text=word_text,
         confidence=min(confidences, default=None),
     )
+
+
+def _separate(words: Sequence[OcrElement], min_gap: float) -> None:
+    """Trim the facing edges of neighbouring words so they are min_gap apart."""
+    for left, right in zip(words, words[1:]):
+        a, b = left.bbox, right.bbox
+        if b.left < a.left:  # not side by side, e.g. a wrapped line
+            continue
+        shortfall = min_gap - (b.left - a.right)
+        if shortfall <= 0:
+            continue
+        trim_a = min(shortfall / 2, a.width * MAX_TRIM)
+        trim_b = min(shortfall / 2, b.width * MAX_TRIM)
+        left.bbox = BoundingBox(a.left, a.top, a.right - trim_a, a.bottom)
+        right.bbox = BoundingBox(b.left + trim_b, b.top, b.right, b.bottom)
 
 
 def _bbox(layout: Layout, geometry: PageGeometry) -> BoundingBox | None:
