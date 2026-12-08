@@ -134,15 +134,11 @@ Every reprocessed page is a billed request.
 ## Development
 
 The tests need OCRmyPDF's system dependencies (Tesseract, Ghostscript, and
-Poppler), so the simplest way to run them is inside the paperless image:
+Poppler), so `scripts/test.sh` runs them inside the paperless image with Podman
+(override the image with `PAPERLESS_IMAGE`; extra arguments go to pytest):
 
 ```sh
-podman run --rm -v "$PWD":/src:ro --entrypoint sh \
-  ghcr.io/paperless-ngx/paperless-ngx:3.5.1 -c \
-  'cp -r /src /tmp/w && cd /tmp/w && rm -rf .venv &&
-   uv pip freeze --system > /tmp/c.txt &&
-   uv pip install --system -q -c /tmp/c.txt ".[test]" &&
-   python3 -m pytest -p no:cacheprovider'
+scripts/test.sh
 ```
 
 `tests/test_pipeline.py` runs the real OCRmyPDF pipeline with a stubbed Document
