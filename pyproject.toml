@@ -1,0 +1,29 @@
+[project]
+name = "ocrmypdf-documentai"
+version = "0.1.0"
+description = "OCRmyPDF OCR engine plugin backed by Google Cloud Document AI"
+readme = "README.md"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "ocrmypdf>=17.12,<18",
+    "google-cloud-documentai>=3",
+    "pillow",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.entry-points.ocrmypdf]
+documentai = "ocrmypdf_documentai.plugin"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "e2e: runs the full OCRmyPDF pipeline (needs Tesseract and Ghostscript)",
+]

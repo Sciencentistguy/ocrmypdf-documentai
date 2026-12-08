@@ -1,0 +1,151 @@
+# ocrmypdf-documentai
+
+An [OCRmyPDF](https://ocrmypdf.readthedocs.io/) OCR engine plugin that sends page
+images to [Google Cloud Document AI](https://cloud.google.com/document-ai) instead
+of Tesseract. It is built for [paperless-ngx](https://docs.paperless-ngx.com/), but
+works with any OCRmyPDF 17 install.
+
+Paperless keeps doing everything it does today: rotation, deskew, PDF/A archive
+generation, and skipping born-digital PDFs. Only the text recognition changes.
+
+## How it works
+
+OCRmyPDF loads plugins from the `ocrmypdf` entry-point group, and a plugin's
+`get_ocr_engine` hook is consulted before the built-in Tesseract one. When
+`DOCUMENTAI_PROCESSOR` is set, this plugin claims the default (`auto`) engine:
+
+1. OCRmyPDF rasterises each page that needs OCR, as usual.
+2. Page orientation and deskew are measured by local Tesseract (inherited from
+   OCRmyPDF's Tesseract engine). They are cheap and would otherwise double the
+   number of billed requests.
+3. The page image is sent to a Document AI OCR processor.
+4. The paragraphs, lines, and words in the response become an OCRmyPDF
+   `OcrElement` tree. OCRmyPDF's fpdf2 renderer turns that tree into an
+   invisible text layer, and Document AI's reading-order text becomes the
+   sidecar text that paperless stores as the document's content.
+
+Without `DOCUMENTAI_PROCESSOR` the plugin does nothing, so installing it is
+harmless.
+
+## Google Cloud setup
+
+You need a Google Cloud project with billing enabled. Document OCR currently
+costs about US$1.50 per 1,000 pages; check the
+[pricing page](https://cloud.google.com/document-ai/pricing) for current rates.
+
+```sh
+PROJECT=my-project
+LOCATION=eu   # or us; keeps processing and storage in that region
+
+gcloud services enable documentai.googleapis.com --project "$PROJECT"
+
+# A processor of type OCR_PROCESSOR ("Document OCR" in the console).
+curl -X POST \
+  -H "Authorization: Bearer $(gcloud auth print-access-token)" \
+  -H "Content-Type: application/json" \
+  -d '{"type": "OCR_PROCESSOR", "displayName": "paperless"}' \
+  "https://$LOCATION-documentai.googleapis.com/v1/projects/$PROJECT/locations/$LOCATION/processors"
+# Note the "name" in the response: projects/<number>/locations/eu/processors/<id>
+
+gcloud iam service-accounts create paperless-ocr --project "$PROJECT"
+gcloud projects add-iam-policy-binding "$PROJECT" \
+  --member "serviceAccount:paperless-ocr@$PROJECT.iam.gserviceaccount.com" \
+  --role roles/documentai.apiUser
+gcloud iam service-accounts keys create documentai-key.json \
+  --iam-account "paperless-ocr@$PROJECT.iam.gserviceaccount.com"
+```
+
+`roles/documentai.apiUser` can only call processors, not manage them, so the
+key cannot be used to create resources in your project.
+
+## Configuration
+
+| Variable | Required | Meaning |
+| --- | --- | --- |
+| `DOCUMENTAI_PROCESSOR` | yes | Processor resource name, `projects/<project>/locations/<location>/processors/<id>`, optionally followed by `/processorVersions/<version>`. The regional endpoint is derived from the location. |
+| `GOOGLE_APPLICATION_CREDENTIALS` | usually | Path to the service account key. Any other [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) source also works. |
+| `DOCUMENTAI_TIMEOUT` | no | Seconds per request (default `120`). Transient errors (rate limits, 5xx, deadline) are retried for up to three times this long. |
+
+Document AI detects languages itself. `PAPERLESS_OCR_LANGUAGE` is still checked
+against the installed Tesseract languages, because Tesseract measures page
+orientation.
+
+## Deploying with paperless-ngx (Docker Compose)
+
+Build an image with the plugin installed. The build is constrained to the
+versions already in the paperless image, so none of paperless's dependencies
+change:
+
+```sh
+docker build -f Containerfile --build-arg PAPERLESS_VERSION=3.5.1 \
+  -t paperless-ngx-documentai:3.5.1 .
+```
+
+With Podman, add `--format docker`; the default OCI format drops the paperless
+image's `HEALTHCHECK`.
+
+Then, in `docker-compose.yml`:
+
+```yaml
+  webserver:
+    image: paperless-ngx-documentai:3.5.1
+    volumes:
+      # ...existing volumes...
+      - ./documentai-key.json:/usr/src/paperless/documentai-key.json:ro
+    environment:
+      # ...existing settings...
+      DOCUMENTAI_PROCESSOR: projects/123456789/locations/eu/processors/abcdef0123456789
+      GOOGLE_APPLICATION_CREDENTIALS: /usr/src/paperless/documentai-key.json
+```
+
+The key file must be readable by the paperless user (`USERMAP_UID`, 1000 by
+default). Rebuild the image when you upgrade paperless; pinning the version
+rather than using `latest` stops an upgrade from silently dropping the plugin.
+
+To check it is active, consume a scanned document, download its archived
+version, and check that the PDF's Creator metadata ends in
+`Google Document AI (ocrmypdf-documentai …)`.
+
+### Reprocessing existing documents
+
+New documents use Document AI automatically. To redo OCR on documents already
+in paperless, select them and use *Reprocess* in the web UI, or:
+
+```sh
+docker compose exec webserver document_archiver --overwrite
+```
+
+Every reprocessed page is a billed request.
+
+## Limitations
+
+- Only OCRmyPDF's default `fpdf2` renderer is supported; `--pdf-renderer sandwich`
+  is rejected.
+- Lines that Document AI reports as rotated on an otherwise upright page (such as
+  sideways margin text) are placed using their axis-aligned box. The text is still
+  searchable, but selection highlighting may not line up.
+- Pages go through Document AI's online (synchronous) API, which has a
+  per-request size limit; see the
+  [limits page](https://cloud.google.com/document-ai/limits). Very
+  high-resolution colour scans could exceed it.
+
+## Development
+
+The tests need OCRmyPDF's system dependencies (Tesseract, Ghostscript, and
+Poppler), so the simplest way to run them is inside the paperless image:
+
+```sh
+podman run --rm -v "$PWD":/src:ro --entrypoint sh \
+  ghcr.io/paperless-ngx/paperless-ngx:3.5.1 -c \
+  'cp -r /src /tmp/w && cd /tmp/w && rm -rf .venv &&
+   uv pip freeze --system > /tmp/c.txt &&
+   uv pip install --system -q -c /tmp/c.txt ".[test]" &&
+   python3 -m pytest -p no:cacheprovider'
+```
+
+`tests/test_pipeline.py` runs the real OCRmyPDF pipeline with a stubbed Document
+AI response, and is skipped when those tools are missing.
+
+## Licence
+
+[MPL-2.0](LICENSE)

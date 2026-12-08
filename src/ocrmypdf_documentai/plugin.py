@@ -1,0 +1,145 @@
+"""OCRmyPDF plugin that replaces Tesseract text recognition with Google Document AI.
+
+Page orientation, deskew, and language validation are inherited from the
+Tesseract engine: they run locally, are cheap, and would otherwise double the
+number of billed Document AI requests. Only recognition goes to Google.
+
+The plugin is inert unless ``DOCUMENTAI_PROCESSOR`` is set, so installing it
+never changes OCRmyPDF's behaviour on its own.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+from functools import cache
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from google.api_core import exceptions as gexc
+from google.api_core.client_options import ClientOptions
+from google.api_core.retry import Retry, if_exception_type
+from google.cloud import documentai
+from ocrmypdf import hookimpl
+from ocrmypdf.builtin_plugins.tesseract_ocr import TesseractOcrEngine
+from ocrmypdf.exceptions import BadArgsError
+from PIL import Image
+
+from ocrmypdf_documentai import __version__
+from ocrmypdf_documentai.config import Config
+from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
+
+if TYPE_CHECKING:
+    from ocrmypdf._options import OcrOptions
+    from ocrmypdf.models.ocr_element import OcrElement
+
+log = logging.getLogger(__name__)
+
+_DEFAULT_DPI = 300.0
+
+_TRANSIENT_ERRORS = if_exception_type(
+    gexc.DeadlineExceeded,
+    gexc.InternalServerError,
+    gexc.ResourceExhausted,
+    gexc.ServiceUnavailable,
+)
+
+
+@cache
+def load_config() -> Config | None:
+    return Config.from_env()
+
+
+@cache
+def _client(api_endpoint: str, pid: int) -> documentai.DocumentProcessorServiceClient:
+    """Return a client for this process.
+
+    Keyed on the PID because OCRmyPDF forks workers, and the REST transport is
+    used because gRPC channels do not survive ``fork()``.
+    """
+    return documentai.DocumentProcessorServiceClient(
+        client_options=ClientOptions(api_endpoint=api_endpoint),
+        transport="rest",
+    )
+
+
+def process_image(content: bytes, mime_type: str, config: Config) -> documentai.Document:
+    client = _client(config.api_endpoint, os.getpid())
+    request = documentai.ProcessRequest(
+        name=config.processor,
+        raw_document=documentai.RawDocument(content=content, mime_type=mime_type),
+        skip_human_review=True,
+    )
+    retry = Retry(predicate=_TRANSIENT_ERRORS, timeout=config.timeout * 3)
+    return client.process_document(
+        request=request, timeout=config.timeout, retry=retry
+    ).document
+
+
+class DocumentAiOcrEngine(TesseractOcrEngine):
+    @staticmethod
+    def version() -> str:
+        return __version__
+
+    @staticmethod
+    def creator_tag(options: OcrOptions) -> str:
+        return f"Google Document AI (ocrmypdf-documentai {__version__})"
+
+    def __str__(self) -> str:
+        return "Google Document AI"
+
+    @staticmethod
+    def supports_generate_ocr() -> bool:
+        return True
+
+    @staticmethod
+    def generate_ocr(
+        input_file: Path,
+        options: OcrOptions,
+        page_number: int = 0,
+    ) -> tuple[OcrElement, str]:
+        config = load_config()
+        if config is None:
+            raise RuntimeError("Document AI engine selected without configuration")
+
+        with Image.open(input_file) as image:
+            width, height = image.size
+            mime_type = Image.MIME[image.format]
+            dpi = image.info.get("dpi", (_DEFAULT_DPI,))[0] or _DEFAULT_DPI
+
+        log.debug("Sending page %d (%dx%d px) to Document AI", page_number + 1, width, height)
+        document = process_image(Path(input_file).read_bytes(), mime_type, config)
+        return document_to_ocr_tree(
+            document,
+            PageGeometry(width=width, height=height, dpi=float(dpi)),
+            page_number,
+        )
+
+    @staticmethod
+    def generate_hocr(input_file, output_hocr, output_text, options) -> None:
+        raise NotImplementedError("Document AI engine only supports generate_ocr()")
+
+    @staticmethod
+    def generate_pdf(input_file, output_pdf, output_text, options) -> None:
+        raise NotImplementedError(
+            "Document AI engine cannot use the sandwich renderer; use fpdf2"
+        )
+
+
+def _selected(options: OcrOptions | None) -> bool:
+    if options is not None and getattr(options, "ocr_engine", "auto") != "auto":
+        return False
+    return load_config() is not None
+
+
+@hookimpl
+def check_options(options: OcrOptions) -> None:
+    if _selected(options) and options.pdf_renderer == "sandwich":
+        raise BadArgsError(
+            "Document AI engine needs --pdf-renderer auto or fpdf2, not sandwich"
+        )
+
+
+@hookimpl
+def get_ocr_engine(options: OcrOptions | None) -> DocumentAiOcrEngine | None:
+    return DocumentAiOcrEngine() if _selected(options) else None

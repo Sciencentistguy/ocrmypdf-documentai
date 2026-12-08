@@ -1,0 +1,91 @@
+import pytest
+from google.cloud import documentai
+from ocrmypdf.models.ocr_element import OcrClass
+
+from fakes import make_document
+from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
+
+SIZE = (1000, 2000)
+GEOMETRY = PageGeometry(width=SIZE[0], height=SIZE[1], dpi=300.0)
+
+INVOICE = [
+    [("Invoice", (100, 100, 300, 140)), ("#42", (320, 100, 400, 140))],
+    [("Total:", (100, 200, 220, 240)), ("£12.50", (240, 200, 380, 240))],
+    [("Thanks!", (100, 1800, 260, 1840))],
+]
+
+
+def test_nests_tokens_into_lines_and_paragraphs():
+    document = make_document(INVOICE, SIZE, paragraphs=[[0, 1], [2]])
+    page, text = document_to_ocr_tree(document, GEOMETRY, page_number=3)
+
+    assert page.ocr_class == OcrClass.PAGE
+    assert page.page_number == 3
+    assert page.dpi == 300.0
+    assert text == "Invoice #42\nTotal: £12.50\nThanks!\n"
+
+    assert [len(p.children) for p in page.paragraphs] == [2, 1]
+    assert [line.get_text_recursive() for line in page.lines] == [
+        "Invoice #42",
+        "Total: £12.50",
+        "Thanks!",
+    ]
+
+
+def test_word_boxes_are_in_image_pixels():
+    page, _ = document_to_ocr_tree(make_document(INVOICE, SIZE), GEOMETRY, 0)
+    total = next(w for w in page.words if w.text == "£12.50")
+    box = (total.bbox.left, total.bbox.top, total.bbox.right, total.bbox.bottom)
+    assert box == pytest.approx((240, 200, 380, 240))
+    assert total.confidence is not None
+
+
+def test_lines_outside_any_paragraph_are_kept():
+    document = make_document(INVOICE, SIZE, paragraphs=[[0]])
+    page, _ = document_to_ocr_tree(document, GEOMETRY, 0)
+    assert [w.text for w in page.words] == ["Invoice", "#42", "Total:", "£12.50", "Thanks!"]
+
+
+def test_paragraphs_are_ordered_top_to_bottom():
+    reversed_lines = list(reversed(INVOICE))
+    page, _ = document_to_ocr_tree(make_document(reversed_lines, SIZE), GEOMETRY, 0)
+    tops = [p.bbox.top for p in page.paragraphs]
+    assert tops == sorted(tops)
+
+
+def test_boxes_are_clamped_to_the_page():
+    lines = [[("Edge", (-20, 1990, 50, 2030))]]
+    page, _ = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    (word,) = page.words
+    assert (word.bbox.left, word.bbox.bottom) == (0, 2000)
+
+
+def test_degenerate_tokens_are_dropped():
+    lines = [[("ok", (10, 10, 50, 30)), ("flat", (60, 10, 90, 10))]]
+    page, _ = document_to_ocr_tree(make_document(lines, SIZE), GEOMETRY, 0)
+    assert [w.text for w in page.words] == ["ok"]
+
+
+def test_absolute_vertices_are_supported():
+    document = make_document([[("abs", (10, 20, 110, 60))]], SIZE)
+    for token in document.pages[0].tokens:
+        poly = token.layout.bounding_poly
+        poly.vertices = [
+            documentai.Vertex(x=round(v.x * SIZE[0]), y=round(v.y * SIZE[1]))
+            for v in poly.normalized_vertices
+        ]
+        del poly.normalized_vertices[:]
+    page, _ = document_to_ocr_tree(document, GEOMETRY, 0)
+    (word,) = page.words
+    assert (word.bbox.left, word.bbox.top, word.bbox.right, word.bbox.bottom) == (
+        10,
+        20,
+        110,
+        60,
+    )
+
+
+def test_blank_page():
+    page, text = document_to_ocr_tree(documentai.Document(), GEOMETRY, 0)
+    assert page.children == []
+    assert text == ""
