@@ -8,7 +8,8 @@ from pathlib import Path
 
 from PIL import Image
 
-log = logging.getLogger(__name__)
+# Under OCRmyPDF's logger so hosts that configure it (e.g. paperless-ngx) show it.
+log = logging.getLogger("ocrmypdf.documentai.encode")
 
 # Online processing rejects raw documents larger than 40 MiB.
 MAX_REQUEST_BYTES = 40 * 1024 * 1024

@@ -35,7 +35,8 @@ if TYPE_CHECKING:
     from ocrmypdf._options import OcrOptions
     from ocrmypdf.models.ocr_element import OcrElement
 
-log = logging.getLogger(__name__)
+# Under OCRmyPDF's logger so hosts that configure it (e.g. paperless-ngx) show it.
+log = logging.getLogger("ocrmypdf.documentai")
 
 _DEFAULT_DPI = 300.0
 

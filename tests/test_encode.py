@@ -51,3 +51,13 @@ def test_greyscale_stays_greyscale(tmp_path):
     content, _ = encode_page(path, limit=png_size // 2)
     with Image.open(BytesIO(content)) as image:
         assert image.mode == "L"
+
+
+def test_reencoding_is_logged_under_ocrmypdf(tmp_path, caplog):
+    path = tmp_path / "page.png"
+    png_size = noisy_png(path)
+    with caplog.at_level("INFO", logger="ocrmypdf"):
+        encode_page(path, limit=png_size // 3)
+    assert any(
+        r.name.startswith("ocrmypdf.") and "JPEG" in r.getMessage() for r in caplog.records
+    )
