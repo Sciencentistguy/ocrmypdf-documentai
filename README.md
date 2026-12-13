@@ -5,9 +5,6 @@ images to [Google Cloud Document AI](https://cloud.google.com/document-ai) inste
 of Tesseract. It is built for [paperless-ngx](https://docs.paperless-ngx.com/), but
 works with any OCRmyPDF 17 install.
 
-Paperless keeps doing everything it does today: rotation, deskew, PDF/A archive
-generation, and skipping born-digital PDFs. Only the text recognition changes.
-
 ## How it works
 
 OCRmyPDF loads plugins from the `ocrmypdf` entry-point group, and a plugin's
