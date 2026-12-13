@@ -15,6 +15,7 @@ import logging
 import os
 import re
 import threading
+import time
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -33,7 +34,7 @@ from PIL import Image
 from ocrmypdf_documentai import __version__
 from ocrmypdf_documentai.config import Config
 from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
-from ocrmypdf_documentai.deskew import rotate_layouts, skew_angle
+from ocrmypdf_documentai.deskew import measure_skew, rotate_layouts
 from ocrmypdf_documentai.encode import encode_page
 
 if TYPE_CHECKING:
@@ -55,8 +56,12 @@ _RESPONSE_FIELDS = FieldMask(
         "pages.paragraphs",
         "pages.lines",
         "pages.tokens",
+        "pages.detected_languages",
     ]
 )
+
+# Words Document AI is less sure of than this are counted in the page summary.
+LOW_CONFIDENCE = 0.5
 
 _TRANSIENT_ERRORS = if_exception_type(
     gexc.DeadlineExceeded,
@@ -92,7 +97,11 @@ def process_image(content: bytes, mime_type: str, config: Config) -> documentai.
         skip_human_review=True,
         field_mask=_RESPONSE_FIELDS,
     )
-    retry = Retry(predicate=_TRANSIENT_ERRORS, timeout=config.timeout * 3)
+    retry = Retry(
+        predicate=_TRANSIENT_ERRORS,
+        timeout=config.timeout * 3,
+        on_error=lambda error: log.warning("Document AI request failed, retrying: %s", error),
+    )
     return client.process_document(
         request=request, timeout=config.timeout, retry=retry
     ).document
@@ -123,9 +132,57 @@ def _page_key(image: Path) -> tuple[Path, int] | None:
     return (image.parent, int(match["page"]) - 1) if match else None
 
 
-def _recognise(image: Path, config: Config) -> documentai.Document:
+def _recognise(image: Path, page_number: int, purpose: str) -> documentai.Document:
+    with Image.open(image) as opened:
+        size = opened.size
     content, mime_type = encode_page(image)
-    return process_image(content, mime_type, config)
+    log.info(
+        "Page %d: sending %dx%d px %s (%s) to Document AI for %s",
+        page_number + 1,
+        *size,
+        mime_type,
+        _size(len(content)),
+        purpose,
+    )
+    started = time.monotonic()
+    document = process_image(content, mime_type, _config())
+    log.info(
+        "Page %d: Document AI answered in %.1f s: %s",
+        page_number + 1,
+        time.monotonic() - started,
+        _describe(document),
+    )
+    return document
+
+
+def _size(octets: int) -> str:
+    return f"{octets / 1e6:.1f} MB" if octets >= 1e6 else f"{octets / 1e3:.0f} kB"
+
+
+def _describe(document: documentai.Document) -> str:
+    if not document.pages:
+        return "no pages"
+    page = document.pages[0]
+    confidences = [t.layout.confidence for t in page.tokens if t.layout.confidence]
+    parts = [
+        f"{len(document.text)} characters",
+        f"{len(page.paragraphs)} paragraphs",
+        f"{len(page.lines)} lines",
+        f"{len(page.tokens)} tokens",
+    ]
+    if confidences:
+        doubtful = sum(c < LOW_CONFIDENCE for c in confidences)
+        parts.append(
+            f"mean confidence {sum(confidences) / len(confidences):.2f}"
+            f" ({doubtful} below {LOW_CONFIDENCE})"
+        )
+    languages = sorted(page.detected_languages, key=lambda lang: -lang.confidence)
+    if languages:
+        parts.append(
+            "languages "
+            + ", ".join(f"{lang.language_code} {lang.confidence:.2f}" for lang in languages)
+        )
+    return ", ".join(parts)
 
 
 def _config() -> Config:
@@ -159,21 +216,28 @@ class DocumentAiOcrEngine(TesseractOcrEngine):
         image), so the measurement is cached per page and image.
         """
         key = _page_key(Path(input_file))
+        page_number = key[1] if key else 0
         with _measured_lock:
             cached = _measured.get(key) if key else None
         if cached is not None and cached.image == Path(input_file):
+            log.debug("Page %d: deskew angle already measured", page_number + 1)
             return cached.angle
 
         with Image.open(input_file) as image:
             size = image.size
-        log.debug("Sending %s (%dx%d px) to Document AI for deskew", input_file, *size)
-        document = _recognise(Path(input_file), _config())
-        angle = skew_angle(document, size)
-        log.info("Document AI deskew angle: %.2f°", angle)
+        document = _recognise(Path(input_file), page_number, "deskew and recognition")
+        skew = measure_skew(document, size)
+        log.info("Page %d: Document AI deskew angle: %s", page_number + 1, skew)
         if key is not None:
             with _measured_lock:
-                _measured[key] = _Measured(Path(input_file), document, size, angle)
-        return angle
+                _measured[key] = _Measured(Path(input_file), document, size, skew.angle)
+        else:
+            log.warning(
+                "Page %d: cannot tell which page %s is; it will be sent again for recognition",
+                page_number + 1,
+                Path(input_file).name,
+            )
+        return skew.angle
 
     @staticmethod
     def generate_ocr(
@@ -193,16 +257,31 @@ class DocumentAiOcrEngine(TesseractOcrEngine):
             document = measured.document
             if measured.angle:
                 rotate_layouts(document, measured.angle, measured.size)
+                log.info(
+                    "Page %d: reusing the deskew response, with boxes rotated by %.2f°",
+                    page_number + 1,
+                    measured.angle,
+                )
+            else:
+                log.info("Page %d: reusing the deskew response", page_number + 1)
         else:
-            log.debug(
-                "Sending page %d (%dx%d px) to Document AI", page_number + 1, width, height
-            )
-            document = _recognise(Path(input_file), _config())
-        return document_to_ocr_tree(
+            document = _recognise(Path(input_file), page_number, "recognition")
+        tree, text = document_to_ocr_tree(
             document,
             PageGeometry(width=width, height=height, dpi=float(dpi)),
             page_number,
         )
+        log.info(
+            "Page %d: text layer has %d words in %d lines and %d paragraphs on a %dx%d px image at %.0f dpi",
+            page_number + 1,
+            len(tree.words),
+            len(tree.lines),
+            len(tree.paragraphs),
+            width,
+            height,
+            dpi,
+        )
+        return tree, text
 
     @staticmethod
     def generate_hocr(input_file, output_hocr, output_text, options) -> None:
@@ -223,10 +302,22 @@ def _selected(options: OcrOptions | None) -> bool:
 
 @hookimpl
 def check_options(options: OcrOptions) -> None:
-    if _selected(options) and options.pdf_renderer == "sandwich":
+    if not _selected(options):
+        return
+    if options.pdf_renderer == "sandwich":
         raise BadArgsError(
             "Document AI engine needs --pdf-renderer auto or fpdf2, not sandwich"
         )
+    config = _config()
+    log.info(
+        "OCR engine: Google Document AI (ocrmypdf-documentai %s, processor %s, "
+        "endpoint %s, timeout %.0f s); deskew %s",
+        __version__,
+        config.processor,
+        config.api_endpoint,
+        config.timeout,
+        "measured by Document AI" if getattr(options, "deskew", False) else "off",
+    )
 
 
 @hookimpl

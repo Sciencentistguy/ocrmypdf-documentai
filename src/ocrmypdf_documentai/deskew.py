@@ -13,6 +13,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections.abc import Iterable
+from dataclasses import dataclass
 
 from google.cloud import documentai
 
@@ -27,14 +28,37 @@ MIN_LINES = 3
 MIN_ASPECT = 3.0
 
 
-def skew_angle(document: documentai.Document, size: tuple[int, int]) -> float:
-    """Return the anticlockwise rotation, in degrees, that straightens the page.
+@dataclass(frozen=True)
+class Skew:
+    """A page's skew measurement and the rotation chosen from it."""
 
-    ``size`` is the pixel size of the image Document AI was sent. Returns 0 when
-    the page is already straight or has too few lines to tell.
+    angle: float
+    """The rotation to apply, or 0 when the page is left alone."""
+    median: float | None
+    """The measured median line angle, if enough lines were measured."""
+    measured: int
+    lines: int
+    spread: float | None
+    """Interquartile range of the line angles, a gauge of agreement."""
+
+    def __str__(self) -> str:
+        counts = f"{self.measured} of {self.lines} lines"
+        if self.median is None:
+            return f"0.00° (too few long lines to measure: {counts}, need {MIN_LINES})"
+        detail = f"median of {counts}, interquartile range {self.spread:.2f}°"
+        if not self.angle:
+            return f"0.00° (measured {self.median:.2f}°, under {MIN_ANGLE}°; {detail})"
+        return f"{self.angle:.2f}° ({detail})"
+
+
+def measure_skew(document: documentai.Document, size: tuple[int, int]) -> Skew:
+    """Measure the anticlockwise rotation, in degrees, that straightens the page.
+
+    ``size`` is the pixel size of the image Document AI was sent. The angle is 0
+    when the page is already straight or has too few lines to tell.
     """
     if not document.pages:
-        return 0.0
+        return Skew(0.0, None, 0, 0, None)
     page = document.pages[0]
     angles = [
         angle
@@ -42,9 +66,16 @@ def skew_angle(document: documentai.Document, size: tuple[int, int]) -> float:
         if (angle := _line_angle(_points(line.layout, size, page.dimension))) is not None
     ]
     if len(angles) < MIN_LINES:
-        return 0.0
-    angle = statistics.median(angles)
-    return angle if abs(angle) >= MIN_ANGLE else 0.0
+        return Skew(0.0, None, len(angles), len(page.lines), None)
+    median = statistics.median(angles)
+    quartiles = statistics.quantiles(angles, n=4)
+    return Skew(
+        angle=median if abs(median) >= MIN_ANGLE else 0.0,
+        median=median,
+        measured=len(angles),
+        lines=len(page.lines),
+        spread=quartiles[2] - quartiles[0],
+    )
 
 
 def rotate_layouts(

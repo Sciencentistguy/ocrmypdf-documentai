@@ -5,6 +5,8 @@ from ocrmypdf._plugin_manager import get_plugin_manager
 from ocrmypdf.exceptions import BadArgsError
 from PIL import Image
 
+from google.cloud import documentai
+
 from fakes import make_document
 from ocrmypdf_documentai import plugin
 
@@ -110,3 +112,45 @@ def test_measurements_are_not_reused_across_pages(recorded, tmp_path):
     engine.get_deskew(page_image(tmp_path, "000001_rasterize.png"), options())
     engine.generate_ocr(page_image(tmp_path, "000002_ocr.png"), options(), page_number=1)
     assert len(recorded) == 2
+
+
+def test_each_step_is_logged(recorded, tmp_path, caplog):
+    caplog.set_level("INFO", logger="ocrmypdf.documentai")
+    engine = plugin.DocumentAiOcrEngine()
+    plugin.check_options(options(deskew=True))
+    engine.get_deskew(page_image(tmp_path, "000003_rasterize.png"), options())
+    engine.generate_ocr(page_image(tmp_path, "000003_ocr.png"), options(), page_number=2)
+
+    messages = caplog.messages
+    assert messages[0].startswith(f"OCR engine: Google Document AI (ocrmypdf-documentai")
+    assert PROCESSOR in messages[0] and messages[0].endswith("deskew measured by Document AI")
+    assert messages[1].startswith("Page 3: sending 1200x1600 px image/png (")
+    assert " kB) to Document AI" in messages[1]
+    assert messages[1].endswith("for deskew and recognition")
+    assert "44 characters, 4 paragraphs, 4 lines, 8 tokens, mean confidence 0.90 (0 below 0.5)" in messages[2]
+    assert messages[3] == "Page 3: Document AI deskew angle: -2.00° (median of 4 of 4 lines, interquartile range 0.00°)"
+    assert messages[4] == "Page 3: reusing the deskew response, with boxes rotated by -2.00°"
+    assert messages[5].startswith("Page 3: text layer has 8 words in 4 lines and 4 paragraphs")
+
+
+def test_retries_are_logged(enabled, monkeypatch, caplog):
+    from google.api_core import exceptions as gexc
+
+    attempts = []
+
+    class Client:
+        def process_document(self, request, timeout, retry):
+            def call():
+                attempts.append(1)
+                if len(attempts) == 1:
+                    raise gexc.ServiceUnavailable("busy")
+                return documentai.ProcessResponse(document=documentai.Document(text="ok"))
+
+            return retry(call)()
+
+    monkeypatch.setattr(plugin, "_client", lambda *args: Client())
+    caplog.set_level("WARNING", logger="ocrmypdf.documentai")
+    document = plugin.process_image(b"", "image/png", plugin.load_config())
+
+    assert document.text == "ok"
+    assert caplog.messages == ["Document AI request failed, retrying: 503 busy"]

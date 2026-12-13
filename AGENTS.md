@@ -62,6 +62,15 @@ variable. See `README.md` for user-facing setup.
   PNG. Oversized pages are re-encoded as JPEG and shrunk by `SHRINK` until they
   fit. Normalised vertices are unaffected; absolute vertices are scaled by the
   `pages.dimension` Document AI reports for the image it received.
+- **Logging.** Everything logs under `ocrmypdf.documentai` so paperless shows
+  it. Every decision or measurement is logged at INFO with a `Page N:` prefix:
+  the engine and settings (once per run, from `check_options`), each request
+  (image size, type, and bytes, and why it was sent), each response (latency,
+  characters, paragraphs, lines, tokens, mean token confidence and how many fall
+  below `LOW_CONFIDENCE`, detected languages), the deskew angle with its reasons
+  (`Skew.__str__`), reuse of the deskew response, and the text layer's size.
+  Retries log a warning. `pages.detected_languages` is in the field mask only
+  for this.
 - **Deployment.** `Containerfile` extends the paperless image (`PAPERLESS_VERSION`, built by Compose from the Git URL; see `README.md`) and installs
   with the image's own `uv pip freeze` as constraints, so no paperless dependency
   changes version.

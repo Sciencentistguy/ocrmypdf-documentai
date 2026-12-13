@@ -3,7 +3,7 @@ from google.cloud import documentai
 
 from fakes import make_document
 from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
-from ocrmypdf_documentai.deskew import MIN_ANGLE, rotate_layouts, skew_angle
+from ocrmypdf_documentai.deskew import MIN_ANGLE, measure_skew, rotate_layouts
 
 SIZE = (2000, 2800)
 LETTER = [
@@ -12,6 +12,12 @@ LETTER = [
     [("your", (200, 500, 340, 550)), ("parcel", (360, 500, 560, 550)), ("today.", (580, 500, 760, 550))],
     [("Please", (200, 600, 400, 650)), ("collect", (420, 600, 640, 650)), ("it", (660, 600, 700, 650))],
 ]
+
+
+def skew_angle(document, size):
+    return measure_skew(document, size).angle
+
+
 # A signature: short, steep, and not representative of the page.
 SCRAWL = [("Jamie", (300, 1000, 500, 1100))]
 
@@ -77,3 +83,18 @@ def test_rotating_boxes_matches_the_straightened_image():
             (want.bbox.left, want.bbox.top, want.bbox.right, want.bbox.bottom),
         ):
             assert a == pytest.approx(b, abs=1.0)
+
+
+def test_measurement_explains_itself():
+    skew = measure_skew(make_document(LETTER, SIZE, skew=2.0), SIZE)
+    assert str(skew) == "-2.00° (median of 4 of 4 lines, interquartile range 0.00°)"
+
+
+def test_straight_page_says_why_it_is_left_alone():
+    skew = measure_skew(make_document(LETTER, SIZE, skew=0.1), SIZE)
+    assert str(skew).startswith("0.00° (measured -0.10°, under 0.2°;")
+
+
+def test_sparse_page_says_why_it_is_not_measured():
+    skew = measure_skew(make_document([SCRAWL, *LETTER[:2]], SIZE), SIZE)
+    assert str(skew) == "0.00° (too few long lines to measure: 2 of 3 lines, need 3)"
