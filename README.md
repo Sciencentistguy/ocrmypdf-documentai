@@ -15,10 +15,14 @@ OCRmyPDF loads plugins from the `ocrmypdf` entry-point group, and a plugin's
 `DOCUMENTAI_PROCESSOR` is set, this plugin claims the default (`auto`) engine:
 
 1. OCRmyPDF rasterises each page that needs OCR, as usual.
-2. Page orientation and deskew are measured by local Tesseract (inherited from
-   OCRmyPDF's Tesseract engine). They are cheap and would otherwise double the
-   number of billed requests.
-3. The page image is sent to a Document AI OCR processor.
+2. Page orientation is measured by local Tesseract (inherited from OCRmyPDF's
+   Tesseract engine).
+3. The page image is sent to a Document AI OCR processor. With `--deskew`
+   (paperless's default), this happens before deskewing: the skew is measured
+   from the slope of the recognised lines, which is far more reliable than
+   Tesseract's estimate on pages with logos, reversed-out text, or handwriting.
+   The response is then reused for the straightened image, so each page is
+   still one billed request.
 4. The paragraphs, lines, and words in the response become an OCRmyPDF
    `OcrElement` tree. OCRmyPDF's fpdf2 renderer turns that tree into an
    invisible text layer, and Document AI's reading-order text becomes the

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import cmath
+import math
 from collections.abc import Sequence
 
 from google.cloud import documentai
@@ -13,10 +15,24 @@ Page = documentai.Document.Page
 Layout = Page.Layout
 
 
-def _layout(start: int, end: int, box: Box, size: tuple[int, int]) -> Layout:
+def _skewed(point: tuple[float, float], size: tuple[int, int], skew: float):
+    """Where a pixel lands after ``Image.rotate(skew)`` about the image centre."""
+    centre = complex(size[0] / 2, size[1] / 2)
+    # Image y points down, so an anticlockwise turn on screen is clockwise in
+    # these coordinates.
+    moved = (complex(*point) - centre) * cmath.exp(-1j * math.radians(skew)) + centre
+    return moved.real, moved.imag
+
+
+def _layout(
+    start: int, end: int, box: Box, size: tuple[int, int], skew: float = 0.0
+) -> Layout:
     width, height = size
     left, top, right, bottom = box
-    corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    corners = [
+        _skewed(corner, size, skew)
+        for corner in [(left, top), (right, top), (right, bottom), (left, bottom)]
+    ]
     return Layout(
         text_anchor=documentai.Document.TextAnchor(
             text_segments=[
@@ -48,10 +64,13 @@ def make_document(
     lines: Sequence[Sequence[Word]],
     size: tuple[int, int],
     paragraphs: Sequence[Sequence[int]] | None = None,
+    skew: float = 0.0,
 ) -> documentai.Document:
     """Build a one-page Document the way Document AI lays out OCR output.
 
     ``paragraphs`` groups line indices; by default each line is its own paragraph.
+    ``skew`` turns every box as ``Image.rotate(skew)`` would, as if the page had
+    been scanned at that angle; boxes are given as on the straight page.
     Tokens span their word plus the trailing separator, as Document AI's do.
     """
     text = ""
@@ -76,12 +95,14 @@ def make_document(
                 )
             tokens.append(
                 Page.Token(
-                    layout=_layout(start, len(text), box, size),
+                    layout=_layout(start, len(text), box, size, skew),
                     detected_break=detected_break,
                 )
             )
         line_box = _enclosing([word[1] for word in words])
-        line_protos.append(Page.Line(layout=_layout(line_start, len(text), line_box, size)))
+        line_protos.append(
+            Page.Line(layout=_layout(line_start, len(text), line_box, size, skew))
+        )
         line_spans.append((line_start, len(text), line_box))
 
     groups = paragraphs if paragraphs is not None else [[i] for i in range(len(lines))]
@@ -92,6 +113,7 @@ def make_document(
                 line_spans[group[-1]][1],
                 _enclosing([line_spans[i][2] for i in group]),
                 size,
+                skew,
             )
         )
         for group in groups

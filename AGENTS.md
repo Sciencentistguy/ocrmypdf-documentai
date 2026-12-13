@@ -18,10 +18,24 @@ variable. See `README.md` for user-facing setup.
   `ocr_engine == "auto"` and only when `DOCUMENTAI_PROCESSOR` is set; otherwise
   it returns `None` and Tesseract is used.
 - **Engine.** `DocumentAiOcrEngine` subclasses OCRmyPDF's `TesseractOcrEngine` so
-  orientation, deskew, and language validation stay local (avoiding a second
-  billed request per page). It implements only `generate_ocr()`, the OcrElement
-  API used by the default fpdf2 renderer; `generate_hocr`/`generate_pdf` raise,
-  and `check_options` rejects `--pdf-renderer sandwich`.
+  orientation and language validation stay local. It implements only
+  `generate_ocr()`, the OcrElement API used by the default fpdf2 renderer;
+  `generate_hocr`/`generate_pdf` raise, and `check_options` rejects
+  `--pdf-renderer sandwich`.
+- **Deskew** (`deskew.py`). Tesseract's `--psm 2` skew estimate tilted straight
+  scans by about 1° (a Royal Mail card with reversed-out text, a QR code, and
+  handwriting), so `get_deskew` sends the page to Document AI and takes the
+  median slope of the top and bottom edges of lines at least `MIN_ASPECT` times
+  longer than they are tall. Below `MIN_ANGLE` (0.2°) or with fewer than
+  `MIN_LINES` lines it returns 0, so straight pages are not resampled. The
+  response is cached per (work folder, page), keyed from OCRmyPDF's `000001_`
+  file prefix, and `generate_ocr` pops it and rotates its boxes as
+  `Image.rotate` rotated the pixels, so each page is still billed once.
+  OCRmyPDF calls `get_deskew` twice on the same image when `clean` differs from
+  `clean_final` (paperless's default), hence the cache also answers repeat
+  calls. A page's deskew and OCR run in the same worker, so a process-local
+  cache suffices. The recognised image is the uncleaned raster, not the
+  unpaper-cleaned one; Document AI does not need the cleaning.
 - **Conversion** (`convert.py`). Document AI gives flat per-page lists of
   paragraphs, lines, and tokens anchored to spans of `Document.text`. Children
   are nested into the parent whose span contains their start offset (bisect).

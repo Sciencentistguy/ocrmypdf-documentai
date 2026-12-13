@@ -1,8 +1,9 @@
 """OCRmyPDF plugin that replaces Tesseract text recognition with Google Document AI.
 
-Page orientation, deskew, and language validation are inherited from the
-Tesseract engine: they run locally, are cheap, and would otherwise double the
-number of billed Document AI requests. Only recognition goes to Google.
+Page orientation and language validation are inherited from the Tesseract
+engine: they run locally and are cheap. Deskew uses Document AI's line boxes,
+which are far more reliable than Tesseract's estimate on mixed layouts, and the
+same response is reused for recognition so each page is still billed once.
 
 The plugin is inert unless ``DOCUMENTAI_PROCESSOR`` is set, so installing it
 never changes OCRmyPDF's behaviour on its own.
@@ -12,6 +13,9 @@ from __future__ import annotations
 
 import logging
 import os
+import re
+import threading
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -29,6 +33,7 @@ from PIL import Image
 from ocrmypdf_documentai import __version__
 from ocrmypdf_documentai.config import Config
 from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
+from ocrmypdf_documentai.deskew import rotate_layouts, skew_angle
 from ocrmypdf_documentai.encode import encode_page
 
 if TYPE_CHECKING:
@@ -93,6 +98,43 @@ def process_image(content: bytes, mime_type: str, config: Config) -> documentai.
     ).document
 
 
+# OCRmyPDF names each page's work files with a zero-padded one-based prefix.
+_PAGE_FILE = re.compile(r"^(?P<page>\d+)_")
+
+
+@dataclass
+class _Measured:
+    """A response obtained while deskewing, awaiting reuse for recognition."""
+
+    image: Path
+    document: documentai.Document
+    size: tuple[int, int]
+    angle: float
+
+
+# Keyed by (work folder, zero-based page). A page's deskew and recognition run
+# in the same worker, so a process-local cache suffices.
+_measured: dict[tuple[Path, int], _Measured] = {}
+_measured_lock = threading.Lock()
+
+
+def _page_key(image: Path) -> tuple[Path, int] | None:
+    match = _PAGE_FILE.match(image.name)
+    return (image.parent, int(match["page"]) - 1) if match else None
+
+
+def _recognise(image: Path, config: Config) -> documentai.Document:
+    content, mime_type = encode_page(image)
+    return process_image(content, mime_type, config)
+
+
+def _config() -> Config:
+    config = load_config()
+    if config is None:
+        raise RuntimeError("Document AI engine selected without configuration")
+    return config
+
+
 class DocumentAiOcrEngine(TesseractOcrEngine):
     @staticmethod
     def version() -> str:
@@ -110,22 +152,52 @@ class DocumentAiOcrEngine(TesseractOcrEngine):
         return True
 
     @staticmethod
+    def get_deskew(input_file: Path, options: OcrOptions) -> float:
+        """Measure skew from Document AI's line boxes, keeping the response.
+
+        OCRmyPDF may ask twice for the same image (for the visible and the OCR
+        image), so the measurement is cached per page and image.
+        """
+        key = _page_key(Path(input_file))
+        with _measured_lock:
+            cached = _measured.get(key) if key else None
+        if cached is not None and cached.image == Path(input_file):
+            return cached.angle
+
+        with Image.open(input_file) as image:
+            size = image.size
+        log.debug("Sending %s (%dx%d px) to Document AI for deskew", input_file, *size)
+        document = _recognise(Path(input_file), _config())
+        angle = skew_angle(document, size)
+        log.info("Document AI deskew angle: %.2f°", angle)
+        if key is not None:
+            with _measured_lock:
+                _measured[key] = _Measured(Path(input_file), document, size, angle)
+        return angle
+
+    @staticmethod
     def generate_ocr(
         input_file: Path,
         options: OcrOptions,
         page_number: int = 0,
     ) -> tuple[OcrElement, str]:
-        config = load_config()
-        if config is None:
-            raise RuntimeError("Document AI engine selected without configuration")
-
         with Image.open(input_file) as image:
             width, height = image.size
             dpi = image.info.get("dpi", (_DEFAULT_DPI,))[0] or _DEFAULT_DPI
 
-        log.debug("Sending page %d (%dx%d px) to Document AI", page_number + 1, width, height)
-        content, mime_type = encode_page(Path(input_file))
-        document = process_image(content, mime_type, config)
+        with _measured_lock:
+            measured = _measured.pop((Path(input_file).parent, page_number), None)
+        if measured is not None:
+            # The OCR image is the measured image rotated by the deskew angle
+            # (then perhaps cleaned or downsampled, which keeps its geometry).
+            document = measured.document
+            if measured.angle:
+                rotate_layouts(document, measured.angle, measured.size)
+        else:
+            log.debug(
+                "Sending page %d (%dx%d px) to Document AI", page_number + 1, width, height
+            )
+            document = _recognise(Path(input_file), _config())
         return document_to_ocr_tree(
             document,
             PageGeometry(width=width, height=height, dpi=float(dpi)),
