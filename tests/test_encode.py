@@ -4,7 +4,7 @@ from io import BytesIO
 import pytest
 from PIL import Image
 
-from ocrmypdf_documentai.encode import encode_page
+from ocrmypdf_documentai.encode import MAX_PIXELS, MAX_REQUEST_BYTES, encode_page
 
 
 def noisy_png(path, size=(800, 1000), mode="RGB"):
@@ -61,3 +61,15 @@ def test_reencoding_is_logged_under_ocrmypdf(tmp_path, caplog):
     assert any(
         r.name.startswith("ocrmypdf.") and "JPEG" in r.getMessage() for r in caplog.records
     )
+
+
+@pytest.mark.parametrize("mode", ["RGB", "L"])
+def test_page_over_the_pixel_limit_is_shrunk_despite_small_file(tmp_path, mode):
+    path = tmp_path / "page.png"
+    Image.new(mode, (5960, 8428), "white").save(path)
+    assert path.stat().st_size < MAX_REQUEST_BYTES
+    content, mime_type = encode_page(path)
+    assert mime_type == "image/jpeg"
+    with Image.open(BytesIO(content)) as image:
+        assert 0.99 * MAX_PIXELS < image.width * image.height <= MAX_PIXELS
+        assert image.width / image.height == pytest.approx(5960 / 8428, abs=0.001)

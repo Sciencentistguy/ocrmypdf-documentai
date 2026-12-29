@@ -57,7 +57,10 @@ variable. See `README.md` for user-facing setup.
   Requests set a field mask; otherwise the response includes the page image
   (48 MB for a 600 dpi A4 colour scan, against 410 KB with the mask).
   Transient errors are retried for up to three times `DOCUMENTAI_TIMEOUT`.
-- **Request size** (`encode.py`). Document AI rejects raw documents over 40 MiB;
+- **Request size** (`encode.py`). Document AI rejects raw documents over 40 MiB
+  and, separately, images over 40 megapixels (a 5960x8428 page failed as a 10 MB
+  JPEG); both give "Input Document too large". Pages over the pixel limit are
+  scaled to just under it. On file size,
   a 600 dpi colour certificate with a security background rendered to a 60 MB
   PNG. Oversized pages are re-encoded as JPEG and shrunk by `SHRINK` until they
   fit. Normalised vertices are unaffected; absolute vertices are scaled by the

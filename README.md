@@ -136,9 +136,10 @@ Every reprocessed page is a billed request.
 - Lines that Document AI reports as rotated on an otherwise upright page (such as
   sideways margin text) are placed using their axis-aligned box. The text is still
   searchable, but selection highlighting may not line up.
-- Document AI rejects page images over 40 MiB. Larger pages (typically noisy
-  600 dpi colour scans) are sent as a quality-90 JPEG instead, scaled down
-  only if that is still too big. Word positions are unaffected.
+- Document AI rejects page images over 40 MiB or 40 megapixels. Larger pages
+  (typically 600 dpi colour scans, or pages bigger than A4 at 600 dpi) are sent
+  as a quality-90 JPEG instead, scaled down only as far as the limits require.
+  Word positions are unaffected.
 
 ## Development
 

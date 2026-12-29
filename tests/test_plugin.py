@@ -124,7 +124,7 @@ def test_each_step_is_logged(recorded, tmp_path, caplog):
     messages = caplog.messages
     assert messages[0].startswith(f"OCR engine: Google Document AI (ocrmypdf-documentai")
     assert PROCESSOR in messages[0] and messages[0].endswith("deskew measured by Document AI")
-    assert messages[1].startswith("Page 3: sending 1200x1600 px image/png (")
+    assert messages[1].startswith("Page 3: sending 1200x1600 px page as image/png (")
     assert " kB) to Document AI" in messages[1]
     assert messages[1].endswith("for deskew and recognition")
     assert "44 characters, 4 paragraphs, 4 lines, 8 tokens, mean confidence 0.90 (0 below 0.5)" in messages[2]

@@ -137,7 +137,7 @@ def _recognise(image: Path, page_number: int, purpose: str) -> documentai.Docume
         size = opened.size
     content, mime_type = encode_page(image)
     log.info(
-        "Page %d: sending %dx%d px %s (%s) to Document AI for %s",
+        "Page %d: sending %dx%d px page as %s (%s) to Document AI for %s",
         page_number + 1,
         *size,
         mime_type,
