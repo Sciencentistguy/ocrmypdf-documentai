@@ -26,7 +26,10 @@ variable. See `README.md` for user-facing setup.
   scans by about 1° (a Royal Mail card with reversed-out text, a QR code, and
   handwriting), so `get_deskew` sends the page to Document AI and takes the
   median slope of the top and bottom edges of lines at least `MIN_ASPECT` times
-  longer than they are tall. Below `MIN_ANGLE` (0.2°) or with fewer than
+  longer than they are tall, weighted by squared length. On a passport scan,
+  Document AI returned 14 of 52 lines as exactly level boxes, and the unweighted
+  median was 0.14° where the longest lines had 0.35° to 0.62°. Weighting by
+  length gave 0.20° and by squared length 0.42°. Below `MIN_ANGLE` (0.2°) or with fewer than
   `MIN_LINES` lines it returns 0, so straight pages are not resampled. The
   response is cached per (work folder, page), keyed from OCRmyPDF's `000001_`
   file prefix, and `generate_ocr` pops it and rotates its boxes as

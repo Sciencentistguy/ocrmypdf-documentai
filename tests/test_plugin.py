@@ -128,7 +128,7 @@ def test_each_step_is_logged(recorded, tmp_path, caplog):
     assert " kB) to Document AI" in messages[1]
     assert messages[1].endswith("for deskew and recognition")
     assert "44 characters, 4 paragraphs, 4 lines, 8 tokens, mean confidence 0.90 (0 below 0.5)" in messages[2]
-    assert messages[3] == "Page 3: Document AI deskew angle: -2.00° (median of 4 of 4 lines, interquartile range 0.00°)"
+    assert messages[3] == "Page 3: Document AI deskew angle: -2.00° (length-weighted median of 4 of 4 lines, interquartile range 0.00°)"
     assert messages[4] == "Page 3: reusing the deskew response, with boxes rotated by -2.00°"
     assert messages[5].startswith("Page 3: text layer has 8 words in 4 lines and 4 paragraphs")
 

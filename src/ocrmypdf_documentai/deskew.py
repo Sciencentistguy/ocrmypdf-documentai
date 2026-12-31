@@ -4,6 +4,10 @@ Document AI reports each line as a quadrilateral that follows the text, so the
 slope of its top and bottom edges is the skew of that line. The page's skew is
 the median over long lines, which ignores handwriting, stamps, and logos.
 
+Each line is weighted by its squared length. An error of a few pixels in a box's
+corners changes the slope in inverse proportion to the line's length, and
+Document AI returns many short lines on a skewed page as exactly level boxes.
+
 Angles follow Pillow's ``Image.rotate``: positive is anticlockwise, and the
 returned angle is the rotation that straightens the page.
 """
@@ -14,6 +18,7 @@ import math
 import statistics
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import accumulate
 
 from google.cloud import documentai
 
@@ -35,7 +40,7 @@ class Skew:
     angle: float
     """The rotation to apply, or 0 when the page is left alone."""
     median: float | None
-    """The measured median line angle, if enough lines were measured."""
+    """The length-weighted median line angle, if enough lines were measured."""
     measured: int
     lines: int
     spread: float | None
@@ -45,7 +50,7 @@ class Skew:
         counts = f"{self.measured} of {self.lines} lines"
         if self.median is None:
             return f"0.00° (too few long lines to measure: {counts}, need {MIN_LINES})"
-        detail = f"median of {counts}, interquartile range {self.spread:.2f}°"
+        detail = f"length-weighted median of {counts}, interquartile range {self.spread:.2f}°"
         if not self.angle:
             return f"0.00° (measured {self.median:.2f}°, under {MIN_ANGLE}°; {detail})"
         return f"{self.angle:.2f}° ({detail})"
@@ -60,14 +65,15 @@ def measure_skew(document: documentai.Document, size: tuple[int, int]) -> Skew:
     if not document.pages:
         return Skew(0.0, None, 0, 0, None)
     page = document.pages[0]
-    angles = [
-        angle
+    slopes = [
+        slope
         for line in page.lines
-        if (angle := _line_angle(_points(line.layout, size, page.dimension))) is not None
+        if (slope := _line_slope(_points(line.layout, size, page.dimension))) is not None
     ]
-    if len(angles) < MIN_LINES:
-        return Skew(0.0, None, len(angles), len(page.lines), None)
-    median = statistics.median(angles)
+    if len(slopes) < MIN_LINES:
+        return Skew(0.0, None, len(slopes), len(page.lines), None)
+    angles = [angle for angle, _ in slopes]
+    median = _weighted_median([(angle, length**2) for angle, length in slopes])
     quartiles = statistics.quantiles(angles, n=4)
     return Skew(
         angle=median if abs(median) >= MIN_ANGLE else 0.0,
@@ -127,8 +133,20 @@ def _points(
     return [(v.x * sx, v.y * sy) for v in poly.vertices]
 
 
-def _line_angle(points: list[Point]) -> float | None:
-    """Return the angle that levels a line, from its top and bottom edges.
+def _weighted_median(weighted: list[tuple[float, float]]) -> float:
+    """Return the value at which half of the total weight is reached."""
+    ordered = sorted(weighted)
+    half = sum(weight for _, weight in ordered) / 2
+    cumulative = accumulate(weight for _, weight in ordered)
+    return next(
+        value
+        for (value, _), reached in zip(ordered, cumulative, strict=True)
+        if reached >= half
+    )
+
+
+def _line_slope(points: list[Point]) -> tuple[float, float] | None:
+    """Return the angle that levels a line and its length, from its top and bottom edges.
 
     Document AI orders vertices top-left, top-right, bottom-right, bottom-left
     relative to the text, so both edges run in reading direction.
@@ -144,4 +162,4 @@ def _line_angle(points: list[Point]) -> float | None:
         return None
     # Image y grows downwards, so a line rising to the right has negative dy and
     # needs a clockwise (negative) rotation to level it.
-    return math.degrees(math.atan2(dy, dx))
+    return math.degrees(math.atan2(dy, dx)), length

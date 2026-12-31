@@ -54,6 +54,14 @@ def test_outlying_line_does_not_sway_the_angle():
     assert skew_angle(straight, SIZE) == 0.0
 
 
+def test_long_lines_outweigh_short_lines_reported_as_level():
+    level = [[("Surname", (200, y, 400, y + 40))] for y in range(1000, 1500, 50)]
+    long = [[("P<IRL", (100, y, 1900, y + 50))] for y in (2500, 2600)]
+    document = make_document(level, SIZE)
+    document.pages[0].lines.extend(make_document(long, SIZE, skew=0.6).pages[0].lines)
+    assert skew_angle(document, SIZE) == pytest.approx(-0.6, abs=0.01)
+
+
 def test_absolute_vertices_are_scaled_by_the_sent_dimension():
     document = make_document(LETTER, SIZE, skew=2.0)
     page = document.pages[0]
@@ -87,7 +95,7 @@ def test_rotating_boxes_matches_the_straightened_image():
 
 def test_measurement_explains_itself():
     skew = measure_skew(make_document(LETTER, SIZE, skew=2.0), SIZE)
-    assert str(skew) == "-2.00° (median of 4 of 4 lines, interquartile range 0.00°)"
+    assert str(skew) == "-2.00° (length-weighted median of 4 of 4 lines, interquartile range 0.00°)"
 
 
 def test_straight_page_says_why_it_is_left_alone():
