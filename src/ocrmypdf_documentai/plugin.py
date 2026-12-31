@@ -226,7 +226,10 @@ class DocumentAiOcrEngine(TesseractOcrEngine):
         with Image.open(input_file) as image:
             size = image.size
         document = _recognise(Path(input_file), page_number, "deskew and recognition")
-        skew = measure_skew(document, size)
+        config = _config()
+        skew = measure_skew(
+            document, size, config.deskew_min_angle, config.deskew_max_angle
+        )
         log.info("Page %d: Document AI deskew angle: %s", page_number + 1, skew)
         if key is not None:
             with _measured_lock:
@@ -309,6 +312,12 @@ def check_options(options: OcrOptions) -> None:
             "Document AI engine needs --pdf-renderer auto or fpdf2, not sandwich"
         )
     config = _config()
+    deskew = (
+        f"measured by Document AI, from {config.deskew_min_angle:g}° "
+        f"to {config.deskew_max_angle:g}°"
+        if getattr(options, "deskew", False)
+        else "off"
+    )
     log.info(
         "OCR engine: Google Document AI (ocrmypdf-documentai %s, processor %s, "
         "endpoint %s, timeout %.0f s); deskew %s",
@@ -316,7 +325,7 @@ def check_options(options: OcrOptions) -> None:
         config.processor,
         config.api_endpoint,
         config.timeout,
-        "measured by Document AI" if getattr(options, "deskew", False) else "off",
+        deskew,
     )
 
 

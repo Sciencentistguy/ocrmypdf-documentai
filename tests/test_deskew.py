@@ -3,9 +3,11 @@ from google.cloud import documentai
 
 from fakes import make_document
 from ocrmypdf_documentai.convert import PageGeometry, document_to_ocr_tree
-from ocrmypdf_documentai.deskew import MIN_ANGLE, measure_skew, rotate_layouts
+from ocrmypdf_documentai.deskew import measure_skew, rotate_layouts
 
 SIZE = (2000, 2800)
+MIN_ANGLE = 0.2
+MAX_ANGLE = 5.0
 LETTER = [
     [("Dear", (200, 300, 400, 350)), ("customer,", (420, 300, 700, 350))],
     [("We", (200, 400, 300, 450)), ("tried", (320, 400, 480, 450)), ("to", (500, 400, 560, 450)), ("deliver", (580, 400, 800, 450))],
@@ -14,8 +16,12 @@ LETTER = [
 ]
 
 
+def measure(document, size):
+    return measure_skew(document, size, MIN_ANGLE, MAX_ANGLE)
+
+
 def skew_angle(document, size):
-    return measure_skew(document, size).angle
+    return measure(document, size).angle
 
 
 # A signature: short, steep, and not representative of the page.
@@ -62,6 +68,33 @@ def test_long_lines_outweigh_short_lines_reported_as_level():
     assert skew_angle(document, SIZE) == pytest.approx(-0.6, abs=0.01)
 
 
+def with_slanted_lines(document, skew):
+    slanted = [[("SPECIMEN", (100, y, 1900, y + 100))] for y in (1200, 1600, 2000)]
+    document.pages[0].lines.extend(make_document(slanted, SIZE, skew=skew).pages[0].lines)
+    return document
+
+
+@pytest.mark.parametrize("slant", [-30.0, 8.0, 90.0])
+def test_long_lines_printed_at_an_angle_are_ignored(slant):
+    document = with_slanted_lines(make_document(LETTER, SIZE, skew=1.0), slant)
+    skew = measure(document, SIZE)
+    assert skew.angle == pytest.approx(-1.0, abs=0.01)
+    assert "4 of 7 lines (3 steeper than 5° ignored)" in str(skew)
+
+
+def test_page_with_only_steep_lines_is_left_alone():
+    skew = measure(make_document(LETTER, SIZE, skew=8.0), SIZE)
+    assert skew.angle == 0.0
+    assert "0 of 4 lines (4 steeper than 5° ignored), need 3" in str(skew)
+
+
+def test_limit_is_adjustable():
+    document = make_document(LETTER, SIZE, skew=8.0)
+    assert measure_skew(document, SIZE, 0.2, 10.0).angle == pytest.approx(-8.0, abs=0.01)
+    document = make_document(LETTER, SIZE, skew=3.0)
+    assert measure_skew(document, SIZE, 0.2, 2.0).angle == 0.0
+
+
 def test_absolute_vertices_are_scaled_by_the_sent_dimension():
     document = make_document(LETTER, SIZE, skew=2.0)
     page = document.pages[0]
@@ -94,15 +127,15 @@ def test_rotating_boxes_matches_the_straightened_image():
 
 
 def test_measurement_explains_itself():
-    skew = measure_skew(make_document(LETTER, SIZE, skew=2.0), SIZE)
+    skew = measure(make_document(LETTER, SIZE, skew=2.0), SIZE)
     assert str(skew) == "-2.00° (length-weighted median of 4 of 4 lines, interquartile range 0.00°)"
 
 
 def test_straight_page_says_why_it_is_left_alone():
-    skew = measure_skew(make_document(LETTER, SIZE, skew=0.1), SIZE)
+    skew = measure(make_document(LETTER, SIZE, skew=0.1), SIZE)
     assert str(skew).startswith("0.00° (measured -0.10°, under 0.2°;")
 
 
 def test_sparse_page_says_why_it_is_not_measured():
-    skew = measure_skew(make_document([SCRAWL, *LETTER[:2]], SIZE), SIZE)
+    skew = measure(make_document([SCRAWL, *LETTER[:2]], SIZE), SIZE)
     assert str(skew) == "0.00° (too few long lines to measure: 2 of 3 lines, need 3)"

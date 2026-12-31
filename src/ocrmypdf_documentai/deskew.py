@@ -8,6 +8,9 @@ Each line is weighted by its squared length. An error of a few pixels in a box's
 corners changes the slope in inverse proportion to the line's length, and
 Document AI returns many short lines on a skewed page as exactly level boxes.
 
+Lines steeper than the largest expected skew are left out. They are printed at an
+angle to the page, or are not text.
+
 Angles follow Pillow's ``Image.rotate``: positive is anticlockwise, and the
 returned angle is the rotation that straightens the page.
 """
@@ -25,8 +28,6 @@ from google.cloud import documentai
 Layout = documentai.Document.Page.Layout
 Point = tuple[float, float]
 
-# Below this, rotating would only blur the page image.
-MIN_ANGLE = 0.2
 # Fewer lines than this give no reliable consensus.
 MIN_LINES = 3
 # Lines shorter than this multiple of their height have too little slope to measure.
@@ -42,45 +43,64 @@ class Skew:
     median: float | None
     """The length-weighted median line angle, if enough lines were measured."""
     measured: int
+    steep: int
+    """Lines left out for being steeper than ``max_angle``."""
     lines: int
     spread: float | None
     """Interquartile range of the line angles, a gauge of agreement."""
+    min_angle: float
+    max_angle: float
 
     def __str__(self) -> str:
         counts = f"{self.measured} of {self.lines} lines"
+        if self.steep:
+            counts += f" ({self.steep} steeper than {self.max_angle:g}° ignored)"
         if self.median is None:
             return f"0.00° (too few long lines to measure: {counts}, need {MIN_LINES})"
         detail = f"length-weighted median of {counts}, interquartile range {self.spread:.2f}°"
         if not self.angle:
-            return f"0.00° (measured {self.median:.2f}°, under {MIN_ANGLE}°; {detail})"
+            return f"0.00° (measured {self.median:.2f}°, under {self.min_angle:g}°; {detail})"
         return f"{self.angle:.2f}° ({detail})"
 
 
-def measure_skew(document: documentai.Document, size: tuple[int, int]) -> Skew:
+def measure_skew(
+    document: documentai.Document,
+    size: tuple[int, int],
+    min_angle: float,
+    max_angle: float,
+) -> Skew:
     """Measure the anticlockwise rotation, in degrees, that straightens the page.
 
     ``size`` is the pixel size of the image Document AI was sent. The angle is 0
-    when the page is already straight or has too few lines to tell.
+    when it would be under ``min_angle`` or the page has too few lines to tell, and
+    never exceeds ``max_angle``.
     """
     if not document.pages:
-        return Skew(0.0, None, 0, 0, None)
+        return Skew(0.0, None, 0, 0, 0, None, min_angle, max_angle)
     page = document.pages[0]
-    slopes = [
+    long_lines = [
         slope
         for line in page.lines
         if (slope := _line_slope(_points(line.layout, size, page.dimension))) is not None
     ]
+    slopes = [(angle, length) for angle, length in long_lines if abs(angle) <= max_angle]
+    steep = len(long_lines) - len(slopes)
     if len(slopes) < MIN_LINES:
-        return Skew(0.0, None, len(slopes), len(page.lines), None)
+        return Skew(
+            0.0, None, len(slopes), steep, len(page.lines), None, min_angle, max_angle
+        )
     angles = [angle for angle, _ in slopes]
     median = _weighted_median([(angle, length**2) for angle, length in slopes])
     quartiles = statistics.quantiles(angles, n=4)
     return Skew(
-        angle=median if abs(median) >= MIN_ANGLE else 0.0,
+        angle=median if abs(median) >= min_angle else 0.0,
         median=median,
         measured=len(angles),
+        steep=steep,
         lines=len(page.lines),
         spread=quartiles[2] - quartiles[0],
+        min_angle=min_angle,
+        max_angle=max_angle,
     )
 
 

@@ -68,6 +68,8 @@ key cannot be used to create resources in your project.
 | `DOCUMENTAI_PROCESSOR` | yes | Processor resource name, `projects/<project>/locations/<location>/processors/<id>`, optionally followed by `/processorVersions/<version>`. The regional endpoint is derived from the location. |
 | `GOOGLE_APPLICATION_CREDENTIALS` | usually | Path to the service account key. Any other [Application Default Credentials](https://cloud.google.com/docs/authentication/application-default-credentials) source also works. |
 | `DOCUMENTAI_TIMEOUT` | no | Seconds per request (default `120`). Transient errors (rate limits, 5xx, deadline) are retried for up to three times this long. |
+| `DOCUMENTAI_DESKEW_MAX_ANGLE` | no | The largest skew to correct, in degrees (default `5`, at most `45`). Lines steeper than this are taken to be printed at an angle and are not used to measure the skew. A page skewed by more than this is left alone. |
+| `DOCUMENTAI_DESKEW_MIN_ANGLE` | no | The smallest skew to correct, in degrees (default `0.2`). Rotating blurs the image slightly. |
 
 Document AI detects languages itself. `PAPERLESS_OCR_LANGUAGE` is still checked
 against the installed Tesseract languages, because Tesseract measures page

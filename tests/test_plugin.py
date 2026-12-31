@@ -107,6 +107,13 @@ def test_recognition_without_deskew_sends_the_page(recorded, tmp_path):
     assert len(recorded) == 1
 
 
+def test_configured_deskew_limit_is_applied(recorded, tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCUMENTAI_DESKEW_MAX_ANGLE", "1")
+    plugin.load_config.cache_clear()
+    page = page_image(tmp_path, "000001_rasterize.png")
+    assert plugin.DocumentAiOcrEngine().get_deskew(page, options()) == 0.0
+
+
 def test_measurements_are_not_reused_across_pages(recorded, tmp_path):
     engine = plugin.DocumentAiOcrEngine()
     engine.get_deskew(page_image(tmp_path, "000001_rasterize.png"), options())
@@ -123,7 +130,7 @@ def test_each_step_is_logged(recorded, tmp_path, caplog):
 
     messages = caplog.messages
     assert messages[0].startswith(f"OCR engine: Google Document AI (ocrmypdf-documentai")
-    assert PROCESSOR in messages[0] and messages[0].endswith("deskew measured by Document AI")
+    assert PROCESSOR in messages[0] and messages[0].endswith("deskew measured by Document AI, from 0.2° to 5°")
     assert messages[1].startswith("Page 3: sending 1200x1600 px page as image/png (")
     assert " kB) to Document AI" in messages[1]
     assert messages[1].endswith("for deskew and recognition")
